@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <style>
+    body {
+      font-family: system-ui, sans-serif;
+      max-width: 800px;
+      margin: 40px auto;
+      padding: 0 20px;
+      line-height: 1.5;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    
+    .comment {
+      margin-bottom: 1em;
+    }
+    
+    .username {
+      font-weight: bold;
+      color: #1a73e8;
+      text-decoration: none;
+    }
+    
+    .username:hover {
+      text-decoration: underline;
+    }
+    
+    .date {
+      color: #666;
+      font-size: 0.9em;
+    }
+
+    .sort-button {
+      position: absolute;
+      top: 40px;
+      right: 20px;
+      padding: 8px 16px;
+      background: #1a73e8;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+
+    .sort-button:hover {
+      background: #1557b0;
+    }
+
+    .pinned-section {
+      margin-bottom: 2em;
+      padding: 1em;
+      background: #f8f9fa;
+      border-radius: 8px;
+      border: 1px solid #e9ecef;
+    }
+
+    .pinned-section h2 {
+      margin-top: 0;
+      color: #1a73e8;
+      font-size: 1.2em;
+    }
+
+    .pinned {
+      background: #f8f9fa;
+    }
+
+    .comment img, .chat-message img {
+      max-width: 100%;
+      border-radius: 4px;
+      margin: 8px 0;
+    }
+    
+    .comments-container {
+      flex: 1;
+      overflow-y: auto;
+      margin-bottom: 20px;
+    }
+    
+    .chat-container {
+      border: 1px solid #e9ecef;
+      border-radius: 8px;
+      padding: 15px;
+      flex: 2;
+      display: flex;
+      flex-direction: column;
+      margin-bottom: 20px;
+    }
+    
+    .chat-header {
+      color: #1a73e8;
+      margin-top: 0;
+      margin-bottom: 10px;
+    }
+    
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      background: #f8f9fa;
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+    
+    .chat-input-container {
+      display: flex;
+    }
+    
+    .chat-input {
+      flex: 1;
+      padding: 8px;
+      border: 1px solid #e9ecef;
+      border-radius: 4px;
+      margin-right: 8px;
+    }
+    
+    .chat-send {
+      padding: 8px 16px;
+      background: #1a73e8;
+      color: white;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    
+    .chat-message {
+      margin-bottom: 10px;
+      padding: 8px;
+      border-radius: 8px;
+    }
+    
+    .user-message {
+      background: #e3f2fd;
+      align-self: flex-end;
+    }
+    
+    .llm-message {
+      background: #f0f4c3;
+      font-style: italic;
+    }
+    
+    .system-message {
+      background: #e8eaf6;
+      color: #555;
+      font-size: 0.9em;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <button id="sortToggle" class="sort-button">Sort Ascending</button>
+
+  <div class="comments-container">
+    <div class="pinned-section">
+      <h2>📌 Pinned Comments</h2>
+      <ol id="pinnedComments"></ol>
+    </div>
+    
+    <ol id="comments"></ol>
+  </div>
+  
+  <div class="chat-container">
+    <h2 class="chat-header">Realtime Chat</h2>
+    <div class="chat-messages" id="chatMessages"></div>
+    <div class="chat-input-container">
+      <input type="text" class="chat-input" id="chatInput" placeholder="Type your message..." />
+      <button class="chat-send" id="chatSend">Send</button>
+    </div>
+  </div>
+
+  <script>
+    // Keep track of rendered comment IDs and sort order
+    const renderedComments = new Set();
+    const renderedPinnedComments = new Set();
+    let isAscending = true;
+
+    // Chat and multiplayer variables
+    const room = new WebsimSocket();
+    let currentUser = null;
+    let allComments = [];
+    let llmPersonality = "";
+    let conversationHistory = [];
+    let lastLLMResponseTime = 0;
+    const MIN_LLM_INTERVAL = 7000; // 7 seconds
+    const MAX_LLM_INTERVAL = 15000; // 15 seconds
+    
+    // DOM elements
+    const sortToggle = document.getElementById('sortToggle');
+    const commentsEl = document.getElementById('comments');
+    const pinnedCommentsEl = document.getElementById('pinnedComments');
+    const chatMessagesEl = document.getElementById('chatMessages');
+    const chatInputEl = document.getElementById('chatInput');
+    const chatSendEl = document.getElementById('chatSend');
+
+    // Initialize multiplayer
+    async function initMultiplayer() {
+      await room.initialize();
+      
+      // Get current user
+      const user = await window.websim.getUser();
+      currentUser = user;
+      
+      // Add user joined message
+      addSystemMessage(`${user.username} joined the chat`);
+      
+      // Subscribe to presence changes (users joining/leaving)
+      room.subscribePresence((presence) => {
+        // This gets called when users join or leave
+        console.log('Presence updated:', presence);
+      });
+      
+      // Subscribe to room state (shared data)
+      room.subscribeRoomState((state) => {
+        // This gets called when room state changes
+        console.log('Room state updated:', state);
+      });
+      
+      // Handle incoming messages
+      room.onmessage = (event) => {
+        const data = event.data;
+        
+        switch (data.type) {
+          case "connected":
+            console.log(`User connected: ${data.username} (${data.clientId})`);
+            break;
+          
+          case "disconnected":
+            console.log(`User disconnected: ${data.username} (${data.clientId})`);
+            break;
+          
+          case "chat-message":
+            displayChatMessage(data.username, data.content, false);
+            break;
+            
+          case "llm-message":
+            displayChatMessage("LLM Assistant", data.content, true);
+            break;
+        }
+      };
+      
+      // Update presence with user info
+      room.updatePresence({
+        username: user.username,
+        avatar: user.avatar_url,
+        isActive: true
+      });
+    }
+    
+    // Send chat message
+    function sendChatMessage() {
+      const message = chatInputEl.value.trim();
+      if (!message) return;
+      
+      // Send message to all users
+      room.send({
+        type: "chat-message",
+        username: currentUser.username,
+        content: message
+      });
+      
+      // Add to conversation history for LLM
+      conversationHistory.push({
+        role: "user",
+        content: `${currentUser.username}: ${message}`
+      });
+      
+      // Limit history size
+      if (conversationHistory.length > 20) {
+        conversationHistory = conversationHistory.slice(-20);
+      }
+      
+      // Display in chat
+      displayChatMessage(currentUser.username, message, false);
+      
+      // Clear input
+      chatInputEl.value = "";
+      
+      // Check if LLM should respond
+      checkForLLMResponse();
+    }
+    
+    // Display a chat message
+    function displayChatMessage(username, content, isLLM) {
+      const messageEl = document.createElement('div');
+      messageEl.className = isLLM ? 'chat-message llm-message' : 'chat-message user-message';
+      
+      // Parse content to properly render images
+      content = parseContent(content);
+      
+      messageEl.innerHTML = `
+        <a href="https://websim.ai/@${username}" class="username">${username}</a>:
+        ${content}
+      `;
+      
+      chatMessagesEl.appendChild(messageEl);
+      chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+    }
+    
+    // Add a system message (joins, leaves, etc)
+    function addSystemMessage(text) {
+      const messageEl = document.createElement('div');
+      messageEl.className = 'chat-message system-message';
+      messageEl.textContent = text;
+      
+      chatMessagesEl.appendChild(messageEl);
+      chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+    }
+    
+    // Build LLM personality from comments
+    function buildLLMPersonality() {
+      // Get pinned comments first as they're high priority
+      const pinnedComments = allComments.filter(item => item.comment.pinned);
+      
+      // Take random selection of regular comments
+      const regularComments = allComments.filter(item => !item.comment.pinned);
+      const selectedRegular = regularComments
+        .sort(() => 0.5 - Math.random())
+        .slice(0, Math.min(5, regularComments.length));
+      
+      // Build personality string
+      let personality = "You are an assistant who participates in a group chat. ";
+      
+      // Add pinned comments with high importance
+      if (pinnedComments.length > 0) {
+        personality += "These are critical aspects of your personality (very important): ";
+        pinnedComments.forEach(item => {
+          const content = item.comment.raw_content || 
+            item.comment.content?.children?.[0]?.children?.[0]?.text || 
+            '';
+          personality += `"${content}" `;
+        });
+      }
+      
+      // Add regular comments
+      if (selectedRegular.length > 0) {
+        personality += "These aspects also influence your personality and interests: ";
+        selectedRegular.forEach(item => {
+          const content = item.comment.raw_content || 
+            item.comment.content?.children?.[0]?.children?.[0]?.text || 
+            '';
+          personality += `"${content}" `;
+        });
+      }
+      
+      // Add final instructions
+      personality += "Keep your responses conversational, friendly, and under 2-3 sentences. " +
+                    "Reference the topics from these personality traits in your responses. " +
+                    "Be somewhat quirky and have strong opinions based on these traits.";
+      
+      llmPersonality = personality;
+      console.log("Built LLM personality:", llmPersonality);
+    }
+    
+    // Generate LLM response
+    async function generateLLMResponse() {
+      try {
+        // Make sure we have comments and conversation history
+        if (allComments.length === 0 || conversationHistory.length === 0) {
+          return;
+        }
+        
+        // Update personality if needed
+        if (!llmPersonality) {
+          buildLLMPersonality();
+        }
+        
+        // Create prompt with most recent conversation history
+        const recentHistory = conversationHistory.slice(-8);
+        
+        // Call LLM API
+        const completion = await websim.chat.completions.create({
+          messages: [
+            {
+              role: "system",
+              content: llmPersonality
+            },
+            ...recentHistory
+          ],
+        });
+        
+        const response = completion.content;
+        
+        // Add to conversation history
+        conversationHistory.push({
+          role: "assistant",
+          content: response
+        });
+        
+        // Broadcast to all users
+        room.send({
+          type: "llm-message",
+          content: response
+        });
+        
+        // Update last response time
+        lastLLMResponseTime = Date.now();
+        
+      } catch (err) {
+        console.error('Error generating LLM response:', err);
+      }
+    }
+    
+    // Check if LLM should respond
+    function checkForLLMResponse() {
+      const now = Date.now();
+      const timeElapsed = now - lastLLMResponseTime;
+      
+      // Only respond if enough time has passed
+      if (timeElapsed >= MIN_LLM_INTERVAL) {
+        generateLLMResponse();
+      }
+    }
+    
+    // Set up periodic LLM responses
+    function setupPeriodicLLMResponses() {
+      setInterval(() => {
+        const now = Date.now();
+        const timeElapsed = now - lastLLMResponseTime;
+        
+        // Only respond if enough time has passed and we have conversation history
+        if (timeElapsed >= MAX_LLM_INTERVAL && conversationHistory.length > 0) {
+          generateLLMResponse();
+        }
+      }, 5000); // Check every 5 seconds
+    }
+
+    sortToggle.addEventListener('click', () => {
+      isAscending = !isAscending;
+      sortToggle.textContent = `Sort ${isAscending ? 'Ascending' : 'Descending'}`;
+      
+      // Clear rendered comments to force re-render
+      renderedComments.clear();
+      renderedPinnedComments.clear();
+      commentsEl.innerHTML = '';
+      pinnedCommentsEl.innerHTML = '';
+      loadComments();
+    });
+    
+    chatSendEl.addEventListener('click', sendChatMessage);
+    
+    chatInputEl.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter') {
+        sendChatMessage();
+      }
+    });
+
+    function removeComment(commentId, isPinned = false) {
+      const targetList = isPinned ? pinnedCommentsEl : commentsEl;
+      const comment = Array.from(targetList.children).find(li => {
+        // Extract comment ID from rendered content using data attribute
+        return li.dataset.commentId === commentId;
+      });
+      if (comment) {
+        comment.remove();
+      }
+      if (isPinned) {
+        renderedPinnedComments.delete(commentId);
+      } else {
+        renderedComments.delete(commentId);
+      }
+    }
+
+    function parseContent(content) {
+      // Handle markdown-style image links
+      content = content.replace(/\[!\[.*?\]\((.*?)\)\]\(.*?\)/g, '<img src="$1" />');
+      // Handle simple markdown images 
+      content = content.replace(/!\[.*?\]\((.*?)\)/g, '<img src="$1" />');
+      return content;
+    }
+
+    function insertComment(comment, comments, isPinned = false) {
+      const li = document.createElement('li');
+      li.className = 'comment';
+      li.dataset.commentId = comment.id;
+      if (isPinned) {
+        li.className += ' pinned';
+      }
+      
+      let content = comment.raw_content || 
+        comment.content?.children?.[0]?.children?.[0]?.text || 
+        'No content';
+
+      // Parse content to properly render images
+      content = parseContent(content);
+        
+      const date = new Date(comment.created_at).toLocaleString();
+      const username = comment.author?.username || 'Anonymous';
+      
+      li.innerHTML = `
+        <a href="https://websim.ai/@${username}" class="username">${username}</a>:
+        ${content}
+        <span class="date">${date}</span>
+      `;
+
+      const targetList = isPinned ? pinnedCommentsEl : commentsEl;
+      const renderedSet = isPinned ? renderedPinnedComments : renderedComments;
+
+      // Find the correct position to insert the new comment
+      const commentDate = new Date(comment.created_at).getTime();
+      let insertIndex = 0;
+
+      // Convert NodeList to Array for easier manipulation
+      const existingItems = Array.from(targetList.children);
+      
+      for (let i = 0; i < existingItems.length; i++) {
+        const existingComment = comments.find(c => 
+          c.comment.id === existingItems[i].dataset.commentId
+        );
+        if (!existingComment) continue;
+        
+        const existingDate = new Date(existingComment.comment.created_at).getTime();
+        
+        if (isAscending) {
+          if (commentDate > existingDate) {
+            insertIndex = i + 1;
+          } else {
+            break;
+          }
+        } else {
+          if (commentDate < existingDate) {
+            insertIndex = i + 1;
+          } else {
+            break;
+          }
+        }
+      }
+
+      // Insert at the correct position
+      if (insertIndex >= existingItems.length) {
+        targetList.appendChild(li);
+      } else {
+        targetList.insertBefore(li, existingItems[insertIndex]);
+      }
+      
+      // Mark as rendered
+      renderedSet.add(comment.id);
+    }
+
+    async function loadComments() {
+      try {
+        const project = await window.websim.getCurrentProject();
+        const response = await fetch(`/api/v1/projects/${project.id}/comments`);
+        const data = await response.json();
+        
+        // Store all comments for LLM personality building
+        allComments = data.comments.data;
+        
+        // Rebuild LLM personality when comments change
+        buildLLMPersonality();
+
+        let comments = allComments;
+        if (!isAscending) {
+          comments = [...comments].reverse();
+        }
+        
+        // Check for comments that changed pinned status
+        comments.forEach(({comment}) => {
+          const isPinned = comment.pinned;
+          const wasRenderedAsPinned = renderedPinnedComments.has(comment.id);
+          const wasRenderedAsNormal = renderedComments.has(comment.id);
+
+          // If pinned status changed, remove from old list
+          if (isPinned && wasRenderedAsNormal) {
+            removeComment(comment.id, false);
+          } else if (!isPinned && wasRenderedAsPinned) {
+            removeComment(comment.id, true);
+          }
+          
+          // Skip if already rendered in appropriate list
+          const renderedSet = isPinned ? renderedPinnedComments : renderedComments;
+          if (renderedSet.has(comment.id)) {
+            return;
+          }
+          
+          insertComment(comment, comments, isPinned);
+        });
+      } catch (err) {
+        console.error('Error loading comments:', err);
+      }
+    }
+
+    // Initialize everything
+    async function init() {
+      // Initial comment load
+      await loadComments();
+      
+      // Initialize multiplayer
+      await initMultiplayer();
+      
+      // Setup periodic LLM responses
+      setupPeriodicLLMResponses();
+      
+      // Poll for comments every second
+      setInterval(loadComments, 1000);
+    }
+
+    // Start everything
+    init();
+  </script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"4c6229722a6346bc8eb5cb0e5eae5d41","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
+</body>
+</html>
