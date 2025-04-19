@@ -184,6 +184,7 @@
     let lastLLMResponseTime = 0;
     const MIN_LLM_INTERVAL = 7000; // 7 seconds
     const MAX_LLM_INTERVAL = 15000; // 15 seconds
+    let isGeneratingLLMResponse = false; // Track if we're currently generating a response
     
     // DOM elements
     const sortToggle = document.getElementById('sortToggle');
@@ -234,7 +235,19 @@
             break;
             
           case "llm-message":
+            // Only display the message, don't trigger a new LLM response
             displayChatMessage("LLM Assistant", data.content, true);
+            lastLLMResponseTime = Date.now(); // Update the timestamp for everyone
+            break;
+            
+          case "llm-generating":
+            // Another user is generating an LLM response
+            isGeneratingLLMResponse = true;
+            break;
+            
+          case "llm-done-generating":
+            // LLM generation completed (or failed)
+            isGeneratingLLMResponse = false;
             break;
         }
       };
@@ -311,10 +324,12 @@
     // Build LLM personality from comments
     function buildLLMPersonality() {
       // Get pinned comments first as they're high priority
-      const pinnedComments = allComments.filter(item => item.comment.pinned);
+      const pinnedComments = allComments.filter(item => 
+        item.comment.pinned);
       
       // Take random selection of regular comments
-      const regularComments = allComments.filter(item => !item.comment.pinned);
+      const regularComments = allComments.filter(item => 
+        !item.comment.pinned);
       const selectedRegular = regularComments
         .sort(() => 0.5 - Math.random())
         .slice(0, Math.min(5, regularComments.length));
@@ -358,6 +373,11 @@
       try {
         // Make sure we have comments and conversation history
         if (allComments.length === 0 || conversationHistory.length === 0) {
+          isGeneratingLLMResponse = false;
+          room.send({
+            type: "llm-done-generating",
+            username: currentUser.username
+          });
           return;
         }
         
@@ -388,21 +408,24 @@
           content: response
         });
         
-        // Broadcast to all users with echo: false to prevent duplicate display
+        // Broadcast to all users
         room.send({
           type: "llm-message",
-          content: response,
-          echo: false // Prevent sender from receiving their own message
+          content: response
         });
-        
-        // Display message locally since we won't receive it from the socket
-        displayChatMessage("LLM Assistant", response, true);
         
         // Update last response time
         lastLLMResponseTime = Date.now();
         
       } catch (err) {
         console.error('Error generating LLM response:', err);
+      } finally {
+        // Signal that we're done generating
+        isGeneratingLLMResponse = false;
+        room.send({
+          type: "llm-done-generating",
+          username: currentUser.username
+        });
       }
     }
     
@@ -411,8 +434,15 @@
       const now = Date.now();
       const timeElapsed = now - lastLLMResponseTime;
       
-      // Only respond if enough time has passed
-      if (timeElapsed >= MIN_LLM_INTERVAL) {
+      // Only respond if enough time has passed and no one else is generating
+      if (timeElapsed >= MIN_LLM_INTERVAL && !isGeneratingLLMResponse) {
+        // Signal to other clients that we're generating a response
+        room.send({
+          type: "llm-generating",
+          username: currentUser.username
+        });
+        
+        isGeneratingLLMResponse = true;
         generateLLMResponse();
       }
     }
@@ -423,8 +453,15 @@
         const now = Date.now();
         const timeElapsed = now - lastLLMResponseTime;
         
-        // Only respond if enough time has passed and we have conversation history
-        if (timeElapsed >= MAX_LLM_INTERVAL && conversationHistory.length > 0) {
+        // Only respond if enough time has passed, we have conversation history, and no one else is generating
+        if (timeElapsed >= MAX_LLM_INTERVAL && conversationHistory.length > 0 && !isGeneratingLLMResponse) {
+          // Signal to other clients that we're generating a response
+          room.send({
+            type: "llm-generating",
+            username: currentUser.username
+          });
+          
+          isGeneratingLLMResponse = true;
           generateLLMResponse();
         }
       }, 5000); // Check every 5 seconds
