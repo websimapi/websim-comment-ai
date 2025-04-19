@@ -252,11 +252,12 @@
       const message = chatInputEl.value.trim();
       if (!message) return;
       
-      // Send message to all users
+      // Send message to all users (adding echo: false to prevent duplicate display)
       room.send({
         type: "chat-message",
         username: currentUser.username,
-        content: message
+        content: message,
+        echo: false // Prevent sender from receiving their own message
       });
       
       // Add to conversation history for LLM
@@ -270,7 +271,7 @@
         conversationHistory = conversationHistory.slice(-20);
       }
       
-      // Display in chat
+      // Display message locally since we won't receive it from the socket
       displayChatMessage(currentUser.username, message, false);
       
       // Clear input
@@ -387,11 +388,15 @@
           content: response
         });
         
-        // Broadcast to all users
+        // Broadcast to all users with echo: false to prevent duplicate display
         room.send({
           type: "llm-message",
-          content: response
+          content: response,
+          echo: false // Prevent sender from receiving their own message
         });
+        
+        // Display message locally since we won't receive it from the socket
+        displayChatMessage("LLM Assistant", response, true);
         
         // Update last response time
         lastLLMResponseTime = Date.now();
