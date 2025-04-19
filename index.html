@@ -35,7 +35,7 @@
     .sort-button {
       position: absolute;
       top: 40px;
-      right: 20px;
+      left: 20px;
       padding: 8px 16px;
       background: #1a73e8;
       color: white;
@@ -46,6 +46,41 @@
 
     .sort-button:hover {
       background: #1557b0;
+    }
+
+    .comment-prompt {
+      position: absolute;
+      top: 40px;
+      right: 20px;
+      display: flex;
+      align-items: center;
+      color: #f39c12;
+      font-weight: bold;
+      animation: pulse 2s infinite;
+    }
+
+    .comment-prompt-text {
+      margin-right: 8px;
+    }
+
+    .golden-arrow {
+      display: inline-block;
+      font-size: 24px;
+      animation: bounce 1.5s infinite;
+      transform-origin: center;
+      color: gold;
+      text-shadow: 0 0 5px rgba(255, 215, 0, 0.7);
+    }
+
+    @keyframes pulse {
+      0% { opacity: 0.7; }
+      50% { opacity: 1; }
+      100% { opacity: 0.7; }
+    }
+
+    @keyframes bounce {
+      0%, 100% { transform: translateX(0); }
+      50% { transform: translateX(10px); }
     }
 
     .pinned-section {
@@ -147,10 +182,13 @@
       text-align: center;
     }
   </style>
-  <title>Your Comments Effect the AI's Personality!</title>
 </head>
 <body>
   <button id="sortToggle" class="sort-button">Sort Ascending</button>
+  <div class="comment-prompt">
+    <span class="comment-prompt-text">Comment to effect the AI's personality!</span>
+    <span class="golden-arrow">→</span>
+  </div>
 
   <div class="comments-container">
     <div class="pinned-section">
