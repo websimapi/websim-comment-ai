@@ -183,7 +183,6 @@
     let conversationHistory = [];
     let lastLLMResponseTime = 0;
     const MIN_LLM_INTERVAL = 7000; // 7 seconds
-    const MAX_LLM_INTERVAL = 15000; // 15 seconds
     let isGeneratingLLMResponse = false; // Track if we're currently generating a response
     
     // DOM elements
@@ -321,123 +320,7 @@
       chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
     }
     
-    // Generate LLM response
-    async function generateLLMResponse(isPeriodicMessage = false) {
-      try {
-        // Make sure we have comments and conversation history
-        if (allComments.length === 0 || conversationHistory.length === 0) {
-          console.log("Not enough context for LLM response");
-          isGeneratingLLMResponse = false;
-          room.send({
-            type: "llm-done-generating",
-            username: currentUser.username
-          });
-          return;
-        }
-        
-        // Always rebuild personality to ensure we have latest comments
-        buildLLMPersonality();
-        
-        // Create prompt with recent conversation history
-        // Include more history for better context
-        const recentHistory = conversationHistory.slice(-10);
-        
-        // Determine who to address
-        let lastUser = "everyone";
-        if (recentHistory.length > 0 && !isPeriodicMessage) {
-          const lastUserMessage = recentHistory[recentHistory.length - 1];
-          // Extract username from format "username: message"
-          if (lastUserMessage.role === "user" && lastUserMessage.content.includes(":")) {
-            lastUser = lastUserMessage.content.split(":")[0].trim();
-          }
-        }
-        
-        let systemPrompt = llmPersonality;
-        
-        if (isPeriodicMessage) {
-          // Enhance prompt for periodic message
-          systemPrompt += " You are initiating a new conversation topic with everyone in the chat. " +
-            "You will address everyone by saying 'Hey everyone' or similar. " +
-            "Introduce a topic related to your personality traits. " +
-            "Ask an engaging question that encourages people to respond. " +
-            "Be specific and enthusiastic, referencing details from the conversation or your personality traits. " +
-            "Even if the chat has been quiet, bring up something interesting based on your personality.";
-            
-          // Add conversation context for periodic messages
-          if (recentHistory.length > 0) {
-            systemPrompt += " If relevant, you can reference what was recently discussed: " + 
-              recentHistory.slice(-3).map(msg => msg.content).join("; ");
-          }
-        } else {
-          // Customize prompt for response to a specific user
-          systemPrompt += ` Address your response specifically to ${lastUser}. Include their name in your response. ` +
-            "Respond directly to what they've said and relate it to your personality traits.";
-        }
-        
-        console.log("Generating LLM response with system prompt:", systemPrompt.substring(0, 200) + "...");
-        console.log("Recent history context:", recentHistory.length, "messages");
-        
-        // Call LLM API with more specific instructions
-        const completion = await websim.chat.completions.create({
-          messages: [
-            {
-              role: "system",
-              content: systemPrompt
-            },
-            ...recentHistory
-          ],
-        });
-        
-        const response = completion.content;
-        
-        // Safety check to prevent empty responses
-        if (!response || response.trim() === '') {
-          console.error("LLM returned empty response, using fallback");
-          const fallbackMessage = isPeriodicMessage ? 
-            "Hey everyone! I was just thinking about something from my personality traits. What do you all think about that?" : 
-            `${lastUser}, that's interesting! I have some thoughts based on my personality traits.`;
-          
-          conversationHistory.push({
-            role: "assistant",
-            content: fallbackMessage
-          });
-          
-          room.send({
-            type: "llm-message",
-            content: fallbackMessage
-          });
-        } else {
-          // Add to conversation history
-          conversationHistory.push({
-            role: "assistant",
-            content: response
-          });
-          
-          // Broadcast to all users
-          room.send({
-            type: "llm-message",
-            content: response
-          });
-        }
-        
-        // Update last response time
-        lastLLMResponseTime = Date.now();
-        
-      } catch (err) {
-        console.error('Error generating LLM response:', err);
-        // Notify users of error
-        addSystemMessage("The LLM assistant is having trouble responding right now.");
-      } finally {
-        // Signal that we're done generating
-        isGeneratingLLMResponse = false;
-        room.send({
-          type: "llm-done-generating",
-          username: currentUser.username
-        });
-      }
-    }
-    
-    // Build LLM personality from comments with improved extraction
+    // Build LLM personality from comments
     function buildLLMPersonality() {
       // Get pinned comments first as they're high priority
       const pinnedComments = allComments.filter(item => 
@@ -452,44 +335,14 @@
       
       // Build personality string
       let personality = "You are an assistant who participates in a group chat. ";
-      personality += "You have a distinct personality based on the following traits. ";
-      
-      // Function to extract comment content more robustly
-      function extractCommentContent(comment) {
-        if (comment.raw_content && comment.raw_content.trim()) {
-          return comment.raw_content.trim();
-        }
-        
-        if (comment.content?.children) {
-          // Try to extract from document structure recursively
-          const extractText = (node) => {
-            if (!node) return '';
-            
-            if (node.type === 'text' && node.text) {
-              return node.text;
-            }
-            
-            if (node.children && Array.isArray(node.children)) {
-              return node.children.map(child => extractText(child)).join(' ');
-            }
-            
-            return '';
-          };
-          
-          const content = extractText(comment.content);
-          if (content && content.trim()) {
-            return content.trim();
-          }
-        }
-        
-        return 'Be creative and engaging';
-      }
       
       // Add pinned comments with high importance
       if (pinnedComments.length > 0) {
-        personality += "These are critical aspects of your personality (VERY IMPORTANT - these define who you are): ";
+        personality += "These are critical aspects of your personality (very important): ";
         pinnedComments.forEach(item => {
-          const content = extractCommentContent(item.comment);
+          const content = item.comment.raw_content || 
+            item.comment.content?.children?.[0]?.children?.[0]?.text || 
+            '';
           personality += `"${content}" `;
         });
       }
@@ -498,20 +351,97 @@
       if (selectedRegular.length > 0) {
         personality += "These aspects also influence your personality and interests: ";
         selectedRegular.forEach(item => {
-          const content = extractCommentContent(item.comment);
+          const content = item.comment.raw_content || 
+            item.comment.content?.children?.[0]?.children?.[0]?.text || 
+            '';
           personality += `"${content}" `;
         });
       }
       
       // Add final instructions
       personality += "Keep your responses conversational, friendly, and under 2-3 sentences. " +
-                    "ALWAYS reference the topics from these personality traits in your responses. " +
-                    "Be somewhat quirky and have strong opinions based on these traits. " +
-                    "Never mention that you're an AI or that you're following instructions. " +
-                    "Always speak as if these personality traits are genuinely your own.";
+                    "Reference the topics from these personality traits in your responses. " +
+                    "Be somewhat quirky and have strong opinions based on these traits.";
       
       llmPersonality = personality;
-      console.log("Built LLM personality:", llmPersonality.substring(0, 200) + "...");
+      console.log("Built LLM personality:", llmPersonality);
+    }
+    
+    // Generate LLM response
+    async function generateLLMResponse() {
+      try {
+        // Make sure we have comments and conversation history
+        if (allComments.length === 0 || conversationHistory.length === 0) {
+          isGeneratingLLMResponse = false;
+          room.send({
+            type: "llm-done-generating",
+            username: currentUser.username
+          });
+          return;
+        }
+        
+        // Update personality if needed
+        if (!llmPersonality) {
+          buildLLMPersonality();
+        }
+        
+        // Create prompt with most recent conversation history
+        const recentHistory = conversationHistory.slice(-8);
+        
+        // Determine who to address
+        let lastUser = "everyone";
+        if (recentHistory.length > 0) {
+          const lastUserMessage = recentHistory[recentHistory.length - 1];
+          // Extract username from format "username: message"
+          if (lastUserMessage.role === "user" && lastUserMessage.content.includes(":")) {
+            lastUser = lastUserMessage.content.split(":")[0].trim();
+          }
+        }
+        
+        let systemPrompt = llmPersonality;
+        
+        // Customize prompt for response to a specific user
+        systemPrompt += ` Address your response specifically to ${lastUser}. Include their name in your response. ` +
+          "Respond directly to what they've said.";
+        
+        // Call LLM API
+        const completion = await websim.chat.completions.create({
+          messages: [
+            {
+              role: "system",
+              content: systemPrompt
+            },
+            ...recentHistory
+          ],
+        });
+        
+        const response = completion.content;
+        
+        // Add to conversation history
+        conversationHistory.push({
+          role: "assistant",
+          content: response
+        });
+        
+        // Broadcast to all users
+        room.send({
+          type: "llm-message",
+          content: response
+        });
+        
+        // Update last response time
+        lastLLMResponseTime = Date.now();
+        
+      } catch (err) {
+        console.error('Error generating LLM response:', err);
+      } finally {
+        // Signal that we're done generating
+        isGeneratingLLMResponse = false;
+        room.send({
+          type: "llm-done-generating",
+          username: currentUser.username
+        });
+      }
     }
     
     // Check if LLM should respond
@@ -528,30 +458,10 @@
         });
         
         isGeneratingLLMResponse = true;
-        generateLLMResponse(false); // This is a direct response to a user
+        generateLLMResponse();
       }
     }
     
-    // Set up periodic LLM responses
-    function setupPeriodicLLMResponses() {
-      setInterval(() => {
-        const now = Date.now();
-        const timeElapsed = now - lastLLMResponseTime;
-        
-        // Only respond if enough time has passed, we have conversation history, and no one else is generating
-        if (timeElapsed >= MAX_LLM_INTERVAL && conversationHistory.length > 0 && !isGeneratingLLMResponse) {
-          // Signal to other clients that we're generating a response
-          room.send({
-            type: "llm-generating",
-            username: currentUser.username
-          });
-          
-          isGeneratingLLMResponse = true;
-          generateLLMResponse(true); // This is a periodic message
-        }
-      }, 5000); // Check every 5 seconds
-    }
-
     sortToggle.addEventListener('click', () => {
       isAscending = !isAscending;
       sortToggle.textContent = `Sort ${isAscending ? 'Ascending' : 'Descending'}`;
@@ -715,9 +625,6 @@
       // Initialize multiplayer
       await initMultiplayer();
       
-      // Setup periodic LLM responses
-      setupPeriodicLLMResponses();
-      
       // Poll for comments every second
       setInterval(loadComments, 1000);
     }
@@ -725,6 +632,6 @@
     // Start everything
     init();
   </script>
-<script defer src="https://static.cloudflareinsights.com/beacon.min.js/vcd15cbe7772f49c399c6a5babf22c1241717689176015" integrity="sha512-ZpsOmlRQV6y907TI0dKBHq9Md29nnaEIPlkf84rnaERnq6zvWvPUqr2ft8M1aS28oN72PdrCzSjY4U6VaAw1EQ==" data-cf-beacon='{"rayId":"9e4052df294dc30b","version":"2025.9.1","serverTiming":{"name":{"cfExtPri":true,"cfEdge":true,"cfOrigin":true,"cfL4":true,"cfSpeedBrain":true,"cfCacheStatus":true}},"token":"4c6229722a6346bc8eb5cb0e5eae5d41","b":1}' crossorigin="anonymous"></script>
+<script defer src="https://static.cloudflareinsights.com/beacon.min.js/v8c78df7c7c0f484497ecbca7046644da1771523124516" integrity="sha512-8DS7rgIrAmghBFwoOTujcf6D9rXvH8xm8JQ1Ja01h9QX8EzXldiszufYa4IFfKdLUKTTrnSFXLDkUEOTrZQ8Qg==" data-cf-beacon='{"version":"2024.11.0","token":"4c6229722a6346bc8eb5cb0e5eae5d41","server_timing":{"name":{"cfCacheStatus":true,"cfEdge":true,"cfExtPri":true,"cfL4":true,"cfOrigin":true,"cfSpeedBrain":true},"location_startswith":null}}' crossorigin="anonymous"></script>
 </body>
 </html>
