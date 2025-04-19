@@ -369,7 +369,7 @@
     }
     
     // Generate LLM response
-    async function generateLLMResponse() {
+    async function generateLLMResponse(isPeriodicMessage = false) {
       try {
         // Make sure we have comments and conversation history
         if (allComments.length === 0 || conversationHistory.length === 0) {
@@ -389,12 +389,35 @@
         // Create prompt with most recent conversation history
         const recentHistory = conversationHistory.slice(-8);
         
+        // Determine who to address
+        let lastUser = "everyone";
+        if (recentHistory.length > 0 && !isPeriodicMessage) {
+          const lastUserMessage = recentHistory[recentHistory.length - 1];
+          // Extract username from format "username: message"
+          if (lastUserMessage.role === "user" && lastUserMessage.content.includes(":")) {
+            lastUser = lastUserMessage.content.split(":")[0].trim();
+          }
+        }
+        
+        let systemPrompt = llmPersonality;
+        
+        if (isPeriodicMessage) {
+          // Customize prompt for periodic message
+          systemPrompt += " You are initiating a new conversation topic with everyone in the chat. " +
+            "Start with a friendly greeting to everyone and then introduce a topic related to your personality. " +
+            "Ask an engaging question that encourages people to respond.";
+        } else {
+          // Customize prompt for response to a specific user
+          systemPrompt += ` Address your response specifically to ${lastUser}. Include their name in your response. ` +
+            "Respond directly to what they've said.";
+        }
+        
         // Call LLM API
         const completion = await websim.chat.completions.create({
           messages: [
             {
               role: "system",
-              content: llmPersonality
+              content: systemPrompt
             },
             ...recentHistory
           ],
@@ -443,7 +466,7 @@
         });
         
         isGeneratingLLMResponse = true;
-        generateLLMResponse();
+        generateLLMResponse(false); // This is a direct response to a user
       }
     }
     
@@ -462,7 +485,7 @@
           });
           
           isGeneratingLLMResponse = true;
-          generateLLMResponse();
+          generateLLMResponse(true); // This is a periodic message
         }
       }, 5000); // Check every 5 seconds
     }
