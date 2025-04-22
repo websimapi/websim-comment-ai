@@ -181,6 +181,58 @@
       font-size: 0.9em;
       text-align: center;
     }
+    
+    .thought-link {
+      display: inline-block;
+      background: #ffeb3b;
+      color: #333;
+      padding: 3px 8px;
+      border-radius: 12px;
+      text-decoration: none;
+      margin: 2px 0;
+      font-size: 0.9em;
+      transition: background 0.2s;
+    }
+    
+    .thought-link:hover {
+      background: #fdd835;
+      text-decoration: none;
+    }
+    
+    .memory-section {
+      margin-top: 10px;
+      padding: 8px;
+      background: #f1f8e9;
+      border-radius: 8px;
+      font-size: 0.9em;
+    }
+    
+    .memory-header {
+      font-weight: bold;
+      color: #558b2f;
+      margin-bottom: 5px;
+    }
+    
+    .deep-link-container {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      max-width: 300px;
+      background: rgba(255, 255, 255, 0.95);
+      padding: 12px;
+      border-radius: 8px;
+      box-shadow: 0 3px 6px rgba(0,0,0,0.2);
+      display: none;
+      z-index: 1000;
+    }
+    
+    .close-button {
+      position: absolute;
+      top: 5px;
+      right: 5px;
+      cursor: pointer;
+      font-size: 16px;
+    }
   </style>
 </head>
 <body>
@@ -207,6 +259,12 @@
       <button class="chat-send" id="chatSend">Send</button>
     </div>
   </div>
+  
+  <div class="deep-link-container" id="deepLinkContainer">
+    <span class="close-button" id="closeDeepLink">×</span>
+    <div class="memory-header">Thought Reference</div>
+    <div id="deepLinkContent"></div>
+  </div>
 
   <script>
     // Keep track of rendered comment IDs and sort order
@@ -232,7 +290,85 @@
     const chatInputEl = document.getElementById('chatInput');
     const chatSendEl = document.getElementById('chatSend');
 
-    // Initialize multiplayer
+    // Deep linking elements
+    const deepLinkContainer = document.getElementById('deepLinkContainer');
+    const deepLinkContent = document.getElementById('deepLinkContent');
+    const closeDeepLink = document.getElementById('closeDeepLink');
+    
+    // Check for deep links on page load
+    async function checkForDeepLinks() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const recordType = urlParams.get('recordType');
+      const recordId = urlParams.get('recordId');
+      
+      if (recordType && recordId) {
+        try {
+          // Load the specific record based on type
+          if (recordType === 'thought') {
+            const thought = await room.collection('thought').get(recordId);
+            if (thought) {
+              // Display the thought state
+              showThoughtState(thought);
+              
+              // Add to conversation history
+              const thoughtContext = JSON.parse(thought.context || '{}');
+              if (thoughtContext.conversation) {
+                conversationHistory = [...thoughtContext.conversation];
+              }
+              
+              // Notify chat about the loaded thought
+              addSystemMessage(`Loaded AI thought: "${thought.title}"`);
+            }
+          } else if (recordType === 'message') {
+            const message = await room.collection('message').get(recordId);
+            if (message) {
+              // Scroll to and highlight the message
+              highlightMessage(message);
+            }
+          }
+        } catch (err) {
+          console.error('Error loading record from deep link:', err);
+        }
+      }
+    }
+    
+    // Show a thought state in the UI
+    function showThoughtState(thought) {
+      deepLinkContent.innerHTML = `
+        <h3>${thought.title}</h3>
+        <p>${thought.content}</p>
+        <div class="memory-section">
+          <div class="memory-header">AI's Memory Context:</div>
+          <p>${thought.summary || 'No additional context'}</p>
+        </div>
+      `;
+      deepLinkContainer.style.display = 'block';
+    }
+    
+    // Highlight a specific message
+    function highlightMessage(message) {
+      // Find the message in the chat
+      const messageElements = document.querySelectorAll('.chat-message');
+      for (const el of messageElements) {
+        if (el.dataset.messageId === message.id) {
+          // Scroll to and highlight
+          el.scrollIntoView({ behavior: 'smooth' });
+          el.style.animation = 'highlight 2s';
+          return;
+        }
+      }
+      
+      // If not found (e.g., older message not in view), add it
+      displayChatMessage(message.username, message.content, message.isLLM, message.id);
+      addSystemMessage(`Loaded historical message from ${message.username}`);
+    }
+    
+    // Generate a deep link for a specific record
+    function generateDeepLink(recordType, recordId) {
+      return `${window.baseUrl}?recordType=${recordType}&recordId=${recordId}`;
+    }
+    
+    // Initialize multiplayer and database
     async function initMultiplayer() {
       await room.initialize();
       
@@ -253,6 +389,29 @@
       room.subscribeRoomState((state) => {
         // This gets called when room state changes
         console.log('Room state updated:', state);
+      });
+      
+      // Subscribe to message collection changes
+      room.collection('message').subscribe(function(messages) {
+        // Only process new messages that aren't already displayed
+        const chatMessageElements = chatMessagesEl.querySelectorAll('.chat-message');
+        const displayedIds = new Set(
+          Array.from(chatMessageElements)
+            .map(el => el.dataset.messageId)
+            .filter(id => id) // Filter out undefined/null values
+        );
+        
+        for (const message of messages) {
+          if (!displayedIds.has(message.id)) {
+            displayChatMessage(message.username, message.content, message.isLLM, message.id);
+          }
+        }
+      });
+      
+      // Subscribe to thought collection changes
+      room.collection('thought').subscribe(function(thoughts) {
+        // This is used for real-time updates to thought states
+        console.log('Thoughts updated:', thoughts);
       });
       
       // Handle incoming messages
@@ -287,6 +446,13 @@
             // LLM generation completed (or failed)
             isGeneratingLLMResponse = false;
             break;
+            
+          case "show-thought":
+            // Show a specific thought state
+            if (data.thoughtId) {
+              loadAndShowThought(data.thoughtId);
+            }
+            break;
         }
       };
       
@@ -296,18 +462,41 @@
         avatar: user.avatar_url,
         isActive: true
       });
+      
+      // Check for deep links after initialization
+      await checkForDeepLinks();
+    }
+    
+    // Load and show a thought state by ID
+    async function loadAndShowThought(thoughtId) {
+      try {
+        const thought = await room.collection('thought').get(thoughtId);
+        if (thought) {
+          showThoughtState(thought);
+        }
+      } catch (err) {
+        console.error('Error loading thought:', err);
+      }
     }
     
     // Send chat message
-    function sendChatMessage() {
+    async function sendChatMessage() {
       const message = chatInputEl.value.trim();
       if (!message) return;
+      
+      // Store message in database
+      const savedMessage = await room.collection('message').create({
+        content: message,
+        timestamp: new Date().toISOString(),
+        isLLM: false
+      });
       
       // Send message to all users (adding echo: false to prevent duplicate display)
       room.send({
         type: "chat-message",
         username: currentUser.username,
         content: message,
+        messageId: savedMessage.id,
         echo: false // Prevent sender from receiving their own message
       });
       
@@ -323,7 +512,7 @@
       }
       
       // Display message locally since we won't receive it from the socket
-      displayChatMessage(currentUser.username, message, false);
+      displayChatMessage(currentUser.username, message, false, savedMessage.id);
       
       // Clear input
       chatInputEl.value = "";
@@ -333,12 +522,20 @@
     }
     
     // Display a chat message
-    function displayChatMessage(username, content, isLLM) {
+    function displayChatMessage(username, content, isLLM, messageId = null) {
       const messageEl = document.createElement('div');
       messageEl.className = isLLM ? 'chat-message llm-message' : 'chat-message user-message';
+      if (messageId) {
+        messageEl.dataset.messageId = messageId;
+      }
       
-      // Parse content to properly render images
+      // Parse content to properly render images and thought links
       content = parseContent(content);
+      
+      // Handle thought links in LLM messages
+      if (isLLM) {
+        content = processThoughtLinks(content);
+      }
       
       messageEl.innerHTML = `
         <a href="https://websim.ai/@${username}" class="username">${username}</a>:
@@ -347,6 +544,15 @@
       
       chatMessagesEl.appendChild(messageEl);
       chatMessagesEl.scrollTop = chatMessagesEl.scrollHeight;
+    }
+    
+    // Process and convert thought references to clickable links
+    function processThoughtLinks(content) {
+      // Replace patterns like [Thought: title](#thought-id) with clickable links
+      return content.replace(/\[Thought: (.*?)\]\(#(.*?)\)/g, (match, title, thoughtId) => {
+        const deepLink = generateDeepLink('thought', thoughtId);
+        return `<a href="${deepLink}" class="thought-link" data-thought-id="${thoughtId}" onclick="event.preventDefault(); loadAndShowThought('${thoughtId}');">💭 ${title}</a>`;
+      });
     }
     
     // Add a system message (joins, leaves, etc)
@@ -439,9 +645,14 @@
         
         let systemPrompt = llmPersonality;
         
-        // Customize prompt for response to a specific user
-        systemPrompt += ` Address your response specifically to ${lastUser}. Include their name in your response. ` +
-          "Respond directly to what they've said.";
+        // Add memory and deep linking instructions
+        systemPrompt += `\n\nYou can reference your thoughts and memories by creating deep links. Create deep links using this format: [Thought: title](#thoughtId).
+        Occasionally (about 1 out of 5 responses), when you want to express a complex chain of reasoning or reference past information, create a thought link like this example:
+        [Thought: My feelings about art](#T123).
+        
+        The #T123 is a placeholder - you don't need to provide a real ID, as the system will replace it with the actual ID.
+        
+        Address your response specifically to ${lastUser}. Include their name in your response.`;
         
         // Call LLM API
         const completion = await websim.chat.completions.create({
@@ -454,7 +665,41 @@
           ],
         });
         
-        const response = completion.content;
+        let response = completion.content;
+        
+        // Process any thought links in the response
+        const thoughtLinks = response.match(/\[Thought: (.*?)\]\(#(.*?)\)/g);
+        if (thoughtLinks && thoughtLinks.length > 0) {
+          for (const link of thoughtLinks) {
+            // Extract title from the link
+            const titleMatch = link.match(/\[Thought: (.*?)\]/);
+            if (titleMatch && titleMatch[1]) {
+              const title = titleMatch[1];
+              
+              // Create a new thought record
+              const thought = await room.collection('thought').create({
+                title: title,
+                content: `AI's thought about "${title}" in response to ${lastUser}`,
+                summary: `This represents my reasoning and feelings about ${title} based on my personality traits.`,
+                context: JSON.stringify({
+                  conversation: conversationHistory.slice(-10),
+                  personality: llmPersonality.substring(0, 300) + "..."
+                }),
+                timestamp: new Date().toISOString()
+              });
+              
+              // Replace placeholder with actual thought ID
+              response = response.replace(link, `[Thought: ${title}](#${thought.id})`);
+            }
+          }
+        }
+        
+        // Store LLM response in database
+        const savedMessage = await room.collection('message').create({
+          content: response,
+          timestamp: new Date().toISOString(),
+          isLLM: true
+        });
         
         // Add to conversation history
         conversationHistory.push({
@@ -465,7 +710,8 @@
         // Broadcast to all users
         room.send({
           type: "llm-message",
-          content: response
+          content: response,
+          messageId: savedMessage.id
         });
         
         // Update last response time
@@ -501,6 +747,7 @@
       }
     }
     
+    // Event listeners
     sortToggle.addEventListener('click', () => {
       isAscending = !isAscending;
       sortToggle.textContent = `Sort ${isAscending ? 'Ascending' : 'Descending'}`;
@@ -520,6 +767,13 @@
         sendChatMessage();
       }
     });
+
+    closeDeepLink.addEventListener('click', () => {
+      deepLinkContainer.style.display = 'none';
+    });
+
+    // Add global function for thought link clicks
+    window.loadAndShowThought = loadAndShowThought;
 
     function removeComment(commentId, isPinned = false) {
       const targetList = isPinned ? pinnedCommentsEl : commentsEl;
