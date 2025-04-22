@@ -192,6 +192,7 @@
       margin: 2px 0;
       font-size: 0.9em;
       transition: background 0.2s;
+      cursor: pointer;
     }
     
     .thought-link:hover {
@@ -233,6 +234,24 @@
       cursor: pointer;
       font-size: 16px;
     }
+    
+    .copy-notification {
+      position: fixed;
+      bottom: 60px;
+      right: 20px;
+      background: #4CAF50;
+      color: white;
+      padding: 10px 16px;
+      border-radius: 4px;
+      box-shadow: 0 2px 5px rgba(0,0,0,0.2);
+      opacity: 0;
+      transition: opacity 0.3s ease;
+      z-index: 1001;
+    }
+    
+    .copy-notification.show {
+      opacity: 1;
+    }
   </style>
 </head>
 <body>
@@ -265,6 +284,10 @@
     <div class="memory-header">Thought Reference</div>
     <div id="deepLinkContent"></div>
   </div>
+  
+  <div class="copy-notification" id="copyNotification">
+    Deep link copied to clipboard!
+  </div>
 
   <script>
     // Keep track of rendered comment IDs and sort order
@@ -289,6 +312,7 @@
     const chatMessagesEl = document.getElementById('chatMessages');
     const chatInputEl = document.getElementById('chatInput');
     const chatSendEl = document.getElementById('chatSend');
+    const copyNotification = document.getElementById('copyNotification');
 
     // Deep linking elements
     const deepLinkContainer = document.getElementById('deepLinkContainer');
@@ -551,9 +575,28 @@
       // Replace patterns like [Thought: title](#thought-id) with clickable links
       return content.replace(/\[Thought: (.*?)\]\(#(.*?)\)/g, (match, title, thoughtId) => {
         const deepLink = generateDeepLink('thought', thoughtId);
-        return `<a href="${deepLink}" class="thought-link" data-thought-id="${thoughtId}" onclick="event.preventDefault(); loadAndShowThought('${thoughtId}');">💭 ${title}</a>`;
+        return `<a class="thought-link" data-thought-id="${thoughtId}" data-deep-link="${deepLink}" onclick="handleThoughtClick('${thoughtId}', '${deepLink}');">💭 ${title}</a>`;
       });
     }
+    
+    // Handle thought link clicks (load thought and copy deep link)
+    window.handleThoughtClick = function(thoughtId, deepLink) {
+      // Copy to clipboard
+      navigator.clipboard.writeText(deepLink)
+        .then(() => {
+          // Show notification
+          copyNotification.classList.add('show');
+          setTimeout(() => {
+            copyNotification.classList.remove('show');
+          }, 2000);
+        })
+        .catch(err => {
+          console.error('Failed to copy deep link: ', err);
+        });
+      
+      // Load and show the thought
+      loadAndShowThought(thoughtId);
+    };
     
     // Add a system message (joins, leaves, etc)
     function addSystemMessage(text) {
